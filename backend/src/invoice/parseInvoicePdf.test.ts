@@ -707,3 +707,65 @@ describe.skipIf(!existsSync(REAL_INVOICE_DIR))("parseInvoicePdf — every real i
     }
   });
 });
+
+// Invoice 1053274 added a REQUEST ID column between BVD CODE and AUTH CODE
+// (T-135). Rows are read by position, so the code must still come from the
+// BVD CODE column, never the request ID beside it.
+describe("parseInvoiceText — express table with a REQUEST ID column (T-135)", () => {
+  const BVD_CODES_HEADER = "DATE TYPE BVD CODE AUTH CODE";
+  const withRequestIds = (text: string, ids: readonly string[]): string => {
+    let edited = editLine(text, BVD_CODES_HEADER, (l) => l.replace("BVD CODE AUTH CODE", "BVD CODE REQUEST ID \tAUTH CODE"));
+    ids.forEach((id, k) => {
+      const auth = `E100000${k + 1}`;
+      edited = editLine(edited, ` ${auth} `, (l) => l.replace(` ${auth} `, id === "" ? ` ${auth} ` : ` \t${id} ${auth} `));
+    });
+    return edited;
+  };
+
+  it("reads the same rows as the header without it, the code from BVD CODE", async () => {
+    const original = await extractedText(edgePdf("edge-bvd-codes"));
+    const text = withRequestIds(original, ["BC26112912117J7QE6", "BC2611300641BZE2NE"]);
+
+    const result = parseInvoiceText(text, DEFAULT_INVOICE_PRODUCT_CODES);
+    expect(result.expressRows.map((r) => [r.expressCode, r.unitRaw, r.total])).toEqual([
+      ["9000001", "101", "93.27"],
+      ["9000002", null, "298.00"],
+    ]);
+    expect(result).toEqual(parseInvoiceText(original, DEFAULT_INVOICE_PRODUCT_CODES));
+  });
+
+  it("reads a row whose request ID is blank", async () => {
+    const original = await extractedText(edgePdf("edge-bvd-codes"));
+    const text = withRequestIds(original, ["BC26112912117J7QE6", ""]);
+    expect(parseInvoiceText(text, DEFAULT_INVOICE_PRODUCT_CODES)).toEqual(parseInvoiceText(original, DEFAULT_INVOICE_PRODUCT_CODES));
+  });
+
+  it("refuses a request-ID header with its columns reordered", async () => {
+    const text = editLine(await extractedText(edgePdf("edge-bvd-codes")), BVD_CODES_HEADER, (l) =>
+      l.replace("BVD CODE AUTH CODE", "BVD CODE AUTH CODE REQUEST ID"),
+    );
+    expect(() => parseInvoiceText(text, DEFAULT_INVOICE_PRODUCT_CODES)).toThrow(/express table's column header changed/);
+  });
+});
+
+const REAL_1053274 = fileURLToPath(new URL("../../../data/bvd-invoices/BVD_invoice_1053274.pdf", import.meta.url));
+
+describe.skipIf(!existsSync(REAL_1053274))("parseInvoicePdf — real invoice 1053274, REQUEST ID column (local fixture only)", () => {
+  it("reads all 4 express rows, $3.00 fee each, totalling the printed 791.23", async () => {
+    const result = await parseInvoicePdf(readFileSync(REAL_1053274), DEFAULT_INVOICE_PRODUCT_CODES);
+    expect(result.rejections).toEqual([]);
+    expect(result.expressRows.map((r) => [r.expressCode, r.fee, r.total])).toEqual([
+      ["6914006", "3.00", "446.00"],
+      ["6915698", "3.00", "66.26"],
+      ["6921050", "3.00", "181.97"],
+      ["6925911", "3.00", "97.00"],
+    ]);
+  });
+
+  it("reconciles to its printed grand total of 33,998.83 exactly", async () => {
+    const result = await parseInvoicePdf(readFileSync(REAL_1053274), DEFAULT_INVOICE_PRODUCT_CODES);
+    const outcome = reconcile(groupByAuthCode(result.lines), result.expressRows, result.printedTotals);
+    expect(outcome.grandTotal).toEqual({ expectedCents: 3399883, parsedCents: 3399883, deltaCents: 0 });
+    expect(outcome.balanced).toBe(true);
+  });
+});
