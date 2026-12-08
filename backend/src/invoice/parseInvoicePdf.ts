@@ -279,7 +279,18 @@ function readTrailingText(rawLine: string, currency: string): { payee: string; n
   return { payee: parts[0] ?? "", note: parts.slice(1).join(" ") };
 }
 
-function readExpressLine(tokens: readonly string[], rawLine: string): string[] | null {
+/** An express code is all digits ("6914006"); a request ID is not
+ * ("BC26112912117J7QE6"). */
+const EXPRESS_CODE = /^\d+$/;
+
+/**
+ * `hasRequestId`: the table's header printed a REQUEST ID column between the
+ * code and the auth code (invoice 1053274, T-135). The request ID is read past
+ * and not stored; the code is the token before it. A blank request ID
+ * collapses out of the text like any blank cell, leaving the code beside the
+ * auth code as before.
+ */
+function readExpressLine(tokens: readonly string[], rawLine: string, hasRequestId: boolean): string[] | null {
   const authIndex = tokens.findIndex((t) => EXPRESS_AUTH.test(t));
   if (authIndex < 1) {
     return null;
@@ -289,7 +300,11 @@ function readExpressLine(tokens: readonly string[], rawLine: string): string[] |
   if (!DATE.test(date) || !TIME.test(time)) {
     return null;
   }
-  const expressCode = tokens[authIndex - 1] ?? "";
+  const codeIndex = hasRequestId && !EXPRESS_CODE.test(tokens[authIndex - 1] ?? "") ? authIndex - 2 : authIndex - 1;
+  const expressCode = tokens[codeIndex] ?? "";
+  if (!EXPRESS_CODE.test(expressCode)) {
+    return null;
+  }
   const authCodeRef = tokens[authIndex]!;
 
   const rest = tokens.slice(authIndex + 1);
@@ -408,6 +423,10 @@ const FUEL_HEADER_RECORD = [
  * CODE" where earlier ones print "EXP. CODE". Same columns, same order. */
 const BVD_CODES_HEADER_WORDS = "DATE TYPE BVD CODE AUTH CODE TRACTOR TRAILER DRIVER NAME/ID CDL TRIP # AMOUNT CASHED FEE TOTAL CUR Payee NOTES".split(" ");
 
+/** The same header with a REQUEST ID column before AUTH CODE, as invoice
+ * 1053274 prints it (T-135). */
+const REQUEST_ID_HEADER_WORDS = "DATE TYPE BVD CODE REQUEST ID AUTH CODE TRACTOR TRAILER DRIVER NAME/ID CDL TRIP # AMOUNT CASHED FEE TOTAL CUR Payee NOTES".split(" ");
+
 const EXPRESS_HEADER_RECORD = [
   "DATE", "EXP. CODE", "AUTH CODE", "TRACTOR", "TRAILER", "DRIVER NAME/ID",
   "CDL", "TRIP #", "AMOUNT CASHED", "FEE", "TOTAL", "CUR", "PAYEE", "NOTES",
@@ -435,8 +454,11 @@ interface TableHeader {
   words: readonly string[];
 }
 
-/** The express table has had two printed headers; every other table has one. */
-const ALTERNATE_HEADERS: readonly TableHeader[] = [{ table: "express", words: BVD_CODES_HEADER_WORDS }];
+/** The express table has had three printed headers; every other table has one. */
+const ALTERNATE_HEADERS: readonly TableHeader[] = [
+  { table: "express", words: BVD_CODES_HEADER_WORDS },
+  { table: "express", words: REQUEST_ID_HEADER_WORDS },
+];
 
 const PRINTED_HEADERS: readonly TableHeader[] = [
   { table: "fuel", words: FUEL_HEADER_RECORD.join(" ").split(" ") },
@@ -451,17 +473,21 @@ const PRINTED_HEADERS: readonly TableHeader[] = [
 const MERGED_CARD_HEADING = /^Transactions for card \S+$/;
 
 /**
- * Whether `tokens` is a printed column header. A line opening with a
- * header's first two words is one, and must then be that header exactly —
- * anything else throws rather than being skipped as a roll-up.
+ * The printed column header `tokens` is, or null if it is not one. A line
+ * opening with a header's first two words is one, and must then be one of
+ * that table's headers exactly — anything else throws rather than being
+ * skipped as a roll-up. Two express headers open "DATE TYPE", so the variant
+ * is chosen by its full wording, not its opening.
  */
-function isColumnHeader(tokens: readonly string[], table: TableHeader["table"]): boolean {
-  const candidates = [headerFor(table), ...ALTERNATE_HEADERS.filter((h) => h.table === table)];
-  // A line opening like one variant must match that variant exactly.
-  const header = candidates.find((h) => tokens[0] === h.words[0] && tokens[1] === h.words[1]);
-  if (header === undefined) {
-    return false;
+function readColumnHeader(tokens: readonly string[], table: TableHeader["table"]): TableHeader | null {
+  const candidates = [headerFor(table), ...ALTERNATE_HEADERS.filter((h) => h.table === table)].filter(
+    (h) => tokens[0] === h.words[0] && tokens[1] === h.words[1],
+  );
+  if (candidates.length === 0) {
+    return null;
   }
+  const header =
+    candidates.find((h) => tokens.slice(0, h.words.length).join(" ") === h.words.join(" ")) ?? candidates[0]!;
   const { words } = header;
   const expected = words.join(" ");
   const printed = tokens.slice(0, words.length).join(" ");
@@ -478,7 +504,7 @@ function isColumnHeader(tokens: readonly string[], table: TableHeader["table"]):
       `the ${header.table} table's column header changed: expected "${words.join(" ")}", found "${tokens.join(" ")}"`,
     );
   }
-  return true;
+  return header;
 }
 
 function headerFor(table: TableHeader["table"]): TableHeader {
@@ -555,6 +581,8 @@ export function parseInvoiceText(
    * printed order, so the header is not required on the very next line —
    * only before the table's first row. */
   let headerChecked = false;
+  /** Whether the express table's header printed a REQUEST ID column (T-135). */
+  let expressHasRequestId = false;
   const requireHeader = (): void => {
     if (!headerChecked) {
       throw new InvoicePdfFormatError(`a ${section} row came before the ${section} table's column header`);
@@ -583,8 +611,10 @@ export function parseInvoiceText(
       headerChecked = false;
       continue;
     }
-    if (isColumnHeader(tokens, section)) {
+    const header = readColumnHeader(tokens, section);
+    if (header !== null) {
       headerChecked = true;
+      expressHasRequestId = header.words === REQUEST_ID_HEADER_WORDS;
       continue;
     }
     // The tax registration lines and the product-code Legend follow the
@@ -646,7 +676,7 @@ export function parseInvoiceText(
         continue; // SUBTOTAL
       }
       requireHeader();
-      const record = readExpressLine(tokens, line);
+      const record = readExpressLine(tokens, line, expressHasRequestId);
       if (!record) {
         throw new InvoicePdfFormatError(`unparseable express line: ${JSON.stringify(line)}`);
       }
