@@ -18,6 +18,9 @@ const TIME = /^\d{2}:\d{2}:\d{2}$/;
 const NUMERIC = /^-?[\d,]+\.?\d*$/;
 const FUEL_AUTH = /^[A-Z]\d+-[A-Z]{1,2}$/;
 const EXPRESS_AUTH = /^E\d+$/;
+/** A "Money Code" row's auth code has no "E" (invoice 1057594, T-137). Long
+ * enough that a blank one cannot let the tractor number stand in for it. */
+const MONEY_CODE_AUTH = /^\d{8,}$/;
 /** A CUR cell's shape: `US`, `CN` — or a code the core will quarantine as
  * UNKNOWN_CURRENCY rather than this reader guessing at it (T-61). */
 const CURRENCY_CODE = /^[A-Z]{2}$/;
@@ -284,6 +287,20 @@ function readTrailingText(rawLine: string, currency: string): { payee: string; n
 const EXPRESS_CODE = /^\d+$/;
 
 /**
+ * Where the row's auth code sits, or -1. An Express Code's is found by its "E".
+ * A Money Code's is all digits, like several of its neighbours, so it is read
+ * by column: date, time, "Money", "Code", the code, a request ID when that
+ * column is printed and filled, then the auth code.
+ */
+function findExpressAuth(tokens: readonly string[], hasRequestId: boolean): number {
+  if (tokens[2] !== "Money" || tokens[3] !== "Code") {
+    return tokens.findIndex((t) => EXPRESS_AUTH.test(t));
+  }
+  const index = hasRequestId && !NUMERIC.test(tokens[5] ?? "") ? 6 : 5;
+  return MONEY_CODE_AUTH.test(tokens[index] ?? "") ? index : -1;
+}
+
+/**
  * `hasRequestId`: the table's header printed a REQUEST ID column between the
  * code and the auth code (invoice 1053274, T-135). The request ID is read past
  * and not stored; the code is the token before it. A blank request ID
@@ -291,7 +308,7 @@ const EXPRESS_CODE = /^\d+$/;
  * auth code as before.
  */
 function readExpressLine(tokens: readonly string[], rawLine: string, hasRequestId: boolean): string[] | null {
-  const authIndex = tokens.findIndex((t) => EXPRESS_AUTH.test(t));
+  const authIndex = findExpressAuth(tokens, hasRequestId);
   if (authIndex < 1) {
     return null;
   }

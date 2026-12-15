@@ -527,4 +527,4 @@ real values, for local use, live in the gitignored `data/bvd-invoices/real-roste
 
 `Denver` and `sutton` are not on the driver roster above: express driver text is free-form and does not always name someone on the fleet, which is why unmatched stays unmatched (A8.6).
 
-The auth code is BVD's own reference for the express authorisation. It is `E`-prefixed and shares no namespace with a fuel stop's `A`-prefixed auth code, so it cannot be joined back to `fuel_stops` to inherit a truck or driver.
+The auth code is BVD's own reference for the express authorisation. It is `E`-prefixed on an Express Code row and all digits on a `Money Code` row (T-137), and shares no namespace with a fuel stop's `A`-prefixed auth code, so it cannot be joined back to `fuel_stops` to inherit a truck or driver.
