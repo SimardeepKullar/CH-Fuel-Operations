@@ -769,3 +769,57 @@ describe.skipIf(!existsSync(REAL_1053274))("parseInvoicePdf — real invoice 105
     expect(outcome.balanced).toBe(true);
   });
 });
+
+// Invoice 1057594 is the first with a "Money Code" row in the BVD Codes table
+// (T-137). Its auth code is all digits, with no "E".
+describe("parseInvoiceText — a Money Code row (T-137)", () => {
+  const moneyRow = (text: string, row: string): string => editLine(text, " E1000001 ", (l) => l.replace("Express Code 9000001 E1000001", row));
+
+  it("reads the code, the all-digit auth code, the tractor and the money", async () => {
+    const original = await extractedText(edgePdf("edge-bvd-codes"));
+
+    const result = parseInvoiceText(moneyRow(original, "Money Code 9001 3000000001"), DEFAULT_INVOICE_PRODUCT_CODES);
+
+    expect(result.expressRows.map((r) => [r.expressCode, r.authCodeRef, r.unitRaw, r.amount, r.fee, r.total])).toEqual([
+      ["9001", "3000000001", "101", "90.27", "3.00", "93.27"],
+      ["9000002", "E1000002", null, "295.00", "3.00", "298.00"],
+    ]);
+  });
+
+  it("reads past a filled request ID", async () => {
+    const original = await extractedText(edgePdf("edge-bvd-codes"));
+    const headed = editLine(original, "DATE TYPE BVD CODE AUTH CODE", (l) => l.replace("BVD CODE AUTH CODE", "BVD CODE REQUEST ID \tAUTH CODE"));
+
+    const result = parseInvoiceText(moneyRow(headed, "Money Code 9001 \tBC2601050800ABCDEFG 3000000001"), DEFAULT_INVOICE_PRODUCT_CODES);
+
+    expect(result.expressRows[0]).toMatchObject({ expressCode: "9001", authCodeRef: "3000000001", unitRaw: "101" });
+  });
+
+  it("refuses a Money Code row with no auth code rather than reading the tractor as one", async () => {
+    const text = moneyRow(await extractedText(edgePdf("edge-bvd-codes")), "Money Code 9001");
+    expect(() => parseInvoiceText(text, DEFAULT_INVOICE_PRODUCT_CODES)).toThrow(/unparseable express line/);
+  });
+
+  it("still refuses an Express Code row whose auth code has no E", async () => {
+    const text = moneyRow(await extractedText(edgePdf("edge-bvd-codes")), "Express Code 9000001 3000000001");
+    expect(() => parseInvoiceText(text, DEFAULT_INVOICE_PRODUCT_CODES)).toThrow(/unparseable express line/);
+  });
+});
+
+const REAL_1057594 = fileURLToPath(new URL("../../../data/bvd-invoices/BVD_invoice_1057594.pdf", import.meta.url));
+
+describe.skipIf(!existsSync(REAL_1057594))("parseInvoicePdf — real invoice 1057594, Money Code row (local fixture only)", () => {
+  it("reads all 4 code rows and reconciles to its printed grand total of 29,160.29 exactly", async () => {
+    const result = await parseInvoicePdf(readFileSync(REAL_1057594), DEFAULT_INVOICE_PRODUCT_CODES);
+    expect(result.rejections).toEqual([]);
+    expect(result.expressRows.map((r) => [r.expressCode, r.total])).toEqual([
+      ["6929236", "261.75"],
+      ["6930689", "522.00"],
+      ["6931216", "288.00"],
+      ["1951", "839.00"],
+    ]);
+    const outcome = reconcile(groupByAuthCode(result.lines), result.expressRows, result.printedTotals, result.manualRows);
+    expect(outcome.grandTotal).toEqual({ expectedCents: 2916029, parsedCents: 2916029, deltaCents: 0 });
+    expect(outcome.balanced).toBe(true);
+  });
+});
