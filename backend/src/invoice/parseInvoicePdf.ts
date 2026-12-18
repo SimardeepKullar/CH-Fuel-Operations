@@ -600,6 +600,8 @@ export function parseInvoiceText(
   let headerChecked = false;
   /** Whether the express table's header printed a REQUEST ID column (T-135). */
   let expressHasRequestId = false;
+  /** An express row whose driver cell wrapped, read once its last line arrives. */
+  let pendingExpress: string | null = null;
   const requireHeader = (): void => {
     if (!headerChecked) {
       throw new InvoicePdfFormatError(`a ${section} row came before the ${section} table's column header`);
@@ -623,6 +625,9 @@ export function parseInvoiceText(
       continue;
     }
     if (line === "Grand Totals") {
+      if (pendingExpress !== null) {
+        throw new InvoicePdfFormatError(`unparseable express line: ${JSON.stringify(pendingExpress)}`);
+      }
       records.push(["Grand Totals"], TOTALS_HEADER_RECORD);
       section = "totals";
       headerChecked = false;
@@ -689,15 +694,31 @@ export function parseInvoiceText(
     }
 
     if (section === "express") {
-      if (!DATE.test(tokens[0] ?? "")) {
-        continue; // SUBTOTAL
+      // A long driver name wraps inside its cell, so one row prints over
+      // several text lines and only the last carries the money columns
+      // (invoice 1061995: "DAVINDER SOMAL /" · "DAVINDER" · "DAVINDER 79263 …").
+      // A dated line that does not parse is held, and the lines after it
+      // (anything but a SUBTOTAL or a new dated row) are joined to it until
+      // the row reads. A row still open when the next row, the totals or the
+      // end arrives fails the file, as an unparseable row always did.
+      const startsRow = DATE.test(tokens[0] ?? "");
+      if (pendingExpress !== null && !startsRow && tokens[0] !== "SUBTOTAL") {
+        pendingExpress = `${pendingExpress} ${line}`;
+      } else {
+        if (pendingExpress !== null) {
+          throw new InvoicePdfFormatError(`unparseable express line: ${JSON.stringify(pendingExpress)}`);
+        }
+        if (!startsRow) {
+          continue; // SUBTOTAL
+        }
+        pendingExpress = line;
       }
       requireHeader();
-      const record = readExpressLine(tokens, line, expressHasRequestId);
-      if (!record) {
-        throw new InvoicePdfFormatError(`unparseable express line: ${JSON.stringify(line)}`);
+      const record = readExpressLine(tokenize(pendingExpress), pendingExpress, expressHasRequestId);
+      if (record) {
+        records.push(record);
+        pendingExpress = null;
       }
-      records.push(record);
       continue;
     }
 
@@ -708,5 +729,8 @@ export function parseInvoiceText(
     }
   }
 
+  if (pendingExpress !== null) {
+    throw new InvoicePdfFormatError(`unparseable express line: ${JSON.stringify(pendingExpress)}`);
+  }
   return parseInvoiceRecords(records, productCodes);
 }

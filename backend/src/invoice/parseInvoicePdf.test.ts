@@ -806,6 +806,30 @@ describe("parseInvoiceText — a Money Code row (T-137)", () => {
   });
 });
 
+// Invoice 1061995: a long driver name wraps inside its cell, so the row prints
+// over three text lines and only the last carries the money columns.
+describe("parseInvoiceText — an express row wrapped over several lines", () => {
+  const wrapped = (text: string): string =>
+    editLine(text, " E1000001 ", (l) => l.replace(" E1000001 ", " E1000001 SOMEBODY /\nSOMEBODY\n"));
+
+  it("joins the continuation lines and reads the same money as the unwrapped row", async () => {
+    const original = await extractedText(edgePdf("edge-bvd-codes"));
+    const plain = parseInvoiceText(original, DEFAULT_INVOICE_PRODUCT_CODES);
+
+    const result = parseInvoiceText(wrapped(original), DEFAULT_INVOICE_PRODUCT_CODES);
+
+    expect(result.expressRows.map((r) => [r.expressCode, r.authCodeRef, r.amount, r.fee, r.total])).toEqual(
+      plain.expressRows.map((r) => [r.expressCode, r.authCodeRef, r.amount, r.fee, r.total]),
+    );
+    expect(result.expressRows[0]!.driverNameRaw).toContain("SOMEBODY");
+  });
+
+  it("still fails a row that never reaches its money columns", async () => {
+    const text = editLine(await extractedText(edgePdf("edge-bvd-codes")), " E1000001 ", (l) => l.slice(0, l.indexOf(" E1000001 ") + 10) + "SOMEBODY /");
+    expect(() => parseInvoiceText(text, DEFAULT_INVOICE_PRODUCT_CODES)).toThrow(/unparseable express line/);
+  });
+});
+
 const REAL_1057594 = fileURLToPath(new URL("../../../data/bvd-invoices/BVD_invoice_1057594.pdf", import.meta.url));
 
 describe.skipIf(!existsSync(REAL_1057594))("parseInvoicePdf — real invoice 1057594, Money Code row (local fixture only)", () => {
